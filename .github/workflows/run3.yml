@@ -1,0 +1,56 @@
+name: smartsplit-shots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Fetch and assemble APK
+        run: |
+          curl -fsSL -o ss.part00 https://hms-tmp.pages.dev/ss.part00
+          curl -fsSL -o ss.part01 https://hms-tmp.pages.dev/ss.part01
+          curl -fsSL -o ss.part02 https://hms-tmp.pages.dev/ss.part02
+          cat ss.part00 ss.part01 ss.part02 > SmartSplit-GWM.apk
+          rm -f ss.part00 ss.part01 ss.part02
+          SIZE=$(stat -c%s SmartSplit-GWM.apk)
+          echo "APK size: $SIZE"
+          test "$SIZE" = "65176453"
+          sha256sum SmartSplit-GWM.apk
+
+      - name: Emulator and screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb shell svc power stayon true || true
+            adb install -r -g SmartSplit-GWM.apk
+            mkdir -p shots
+            python3 shots2.py
+            ls -la shots
+
+      - name: Commit screenshots
+        if: always()
+        run: |
+          git config user.name "shots-bot"
+          git config user.email "shots-bot@users.noreply.github.com"
+          git add -A shots
+          git commit -m "smartsplit screenshots" || echo "nothing to commit"
+          git push
