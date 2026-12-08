@@ -1,21 +1,25 @@
-import re, subprocess, time, os, sys, json
+import re, subprocess, time, os, json
 
 PKG = "com.smartlink.smartsplit"
 ACT = "com.smartlink.smartsplit.MainActivity"
 SHOTS = "shots"
-MAX_SHOTS = 26
-
+MAX_SHOTS = 24
+DEADLINE = time.time() + 780
 state = {"n": 0, "labels": []}
 
-def adb(*a, **kw):
-    return subprocess.run(["adb"] + list(a), capture_output=True, **kw)
+def run(args, timeout=25):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print("TIMEOUT:", " ".join(args), flush=True)
+        return None
 
-def shell(cmd):
-    return subprocess.run(["adb", "shell", "sh", "-c", cmd], capture_output=True, text=True)
+def shell(*args, timeout=25):
+    return run(["adb", "shell"] + list(args), timeout=timeout)
 
 def dump(tag="x"):
-    shell("uiautomator dump /sdcard/ui.xml >/dev/null 2>&1")
-    subprocess.run(["adb", "pull", "/sdcard/ui.xml", "/tmp/ui.xml"], capture_output=True)
+    shell("uiautomator", "dump", "/sdcard/ui.xml", timeout=40)
+    run(["adb", "pull", "/sdcard/ui.xml", "/tmp/ui.xml"], timeout=30)
     try:
         x = open("/tmp/ui.xml", encoding="utf-8", errors="replace").read()
     except Exception:
@@ -42,16 +46,14 @@ def bounds(n):
 
 def center(n):
     b = bounds(n)
-    if not b:
-        return None
-    return ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+    return None if not b else ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
 
 def tap(p, wait=3.0):
-    shell("input tap %d %d" % (p[0], p[1]))
+    shell("input", "tap", str(p[0]), str(p[1]))
     time.sleep(wait)
 
-def back(wait=2.5):
-    shell("input keyevent 4")
+def back(wait=2.0):
+    shell("input", "keyevent", "4")
     time.sleep(wait)
 
 def texts(x):
@@ -67,138 +69,129 @@ def sig(x):
 
 def shot(label):
     state["n"] += 1
-    idx = state["n"]
-    name = "%02d.png" % idx
+    name = "%02d.png" % state["n"]
+    r = run(["adb", "exec-out", "screencap", "-p"], timeout=40)
+    data = r.stdout.encode("latin-1", "replace") if r else b""
     with open(os.path.join(SHOTS, name), "wb") as f:
-        f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
+        f.write(data)
     state["labels"].append((name, label))
-    print("SHOT", name, "|", label, flush=True)
+    print("SHOT", name, "|", label, "|", len(data), "bytes", flush=True)
+    save_labels()
     return name
 
 def save_labels():
-    with open(os.path.join(SHOTS, "screens.txt"), "w", encoding="utf-8") as f:
-        for name, label in state["labels"]:
-            f.write("%s | %s\n" % (name, label))
+    try:
+        with open(os.path.join(SHOTS, "screens.txt"), "w", encoding="utf-8") as f:
+            for name, label in state["labels"]:
+                f.write("%s | %s\n" % (name, label))
+    except Exception:
+        pass
 
-def clickable(x, skip=()):
-    out = []
-    seen = set()
+def clickable(x):
+    out, seen = [], set()
     for n in nodes(x):
         if 'clickable="true"' not in n:
             continue
         t = attr(n, "text").strip() or attr(n, "content-desc").strip()
         cls = attr(n, "class")
         p = center(n)
-        if not p:
+        if not p or (t, cls, p) in seen:
             continue
-        key = (t, cls, p)
-        if key in seen or (t and t in skip):
-            continue
-        seen.add(key)
+        seen.add((t, cls, p))
         out.append({"text": t, "cls": cls, "p": p, "b": bounds(n)})
     return out
 
 def launch():
-    shell("am force-stop %s" % PKG)
+    shell("am", "force-stop", PKG)
     time.sleep(1)
-    r = shell("am start -W -n %s/%s" % (PKG, ACT))
-    print("START:", (r.stdout or "").replace("\n", " ")[:200], flush=True)
-    time.sleep(10)
+    r = shell("am", "start", "-n", "%s/%s" % (PKG, ACT), timeout=40)
+    out = (r.stdout or "") if r else ""
+    if "Starting" not in out and "Warning" not in out:
+        print("am start odd, trying monkey", flush=True)
+        r = shell("monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", timeout=40)
+        out = (r.stdout or "") if r else ""
+    print("START:", " ".join(out.split())[:300], flush=True)
+    time.sleep(12)
     return dump("launch")
 
-def crash_check(tag):
-    r = shell("logcat -d -t 300")
-    out = r.stdout or ""
+def logcat(tag):
+    r = shell("logcat", "-d", "-t", "400", timeout=40)
+    out = (r.stdout or "") if r else ""
     open(os.path.join(SHOTS, "logcat-%s.txt" % tag), "w", encoding="utf-8").write(out)
-    bad = [l for l in out.splitlines() if ("FATAL EXCEPTION" in l or "ANR in" in l or PKG in l and "Exception" in l)]
-    if bad:
-        print("CRASH LINES:", len(bad), flush=True)
-        for l in bad[:15]:
-            print("  ", l[:200], flush=True)
+    bad = [l for l in out.splitlines() if "FATAL EXCEPTION" in l or "ANR in" in l]
+    for l in bad[:10]:
+        print("CRASH:", l[:200], flush=True)
     return bad
 
-def sweep(x, home_sig, label_prefix, max_targets, depth=0):
+def sweep(x, home_sig, prefix, max_targets, nested=False):
     targets = clickable(x)
-    print("%s targets: %d" % (label_prefix, len(targets)), flush=True)
+    print("%s: %d clickable" % (prefix, len(targets)), flush=True)
     for i, t in enumerate(targets[:max_targets]):
-        if state["n"] >= MAX_SHOTS:
-            return x
-        label = "%s > %s" % (label_prefix, (t["text"] or t["cls"]).strip()) if (t["text"] or t["cls"]) else label_prefix
+        if time.time() > DEADLINE or state["n"] >= MAX_SHOTS:
+            return home_sig
+        label = "%s > %s" % (prefix, (t["text"] or t["cls"]).split(".")[-1])
         print("tap", t["text"], t["cls"], t["p"], flush=True)
         tap(t["p"], 3.5)
-        y = dump("%s-%d" % (re.sub(r"\W+", "_", label_prefix)[:20], i))
+        y = dump("s%d" % i)
         shot(label)
-        if depth == 0 and t["b"] and t["b"][1] > 0.70 * 720 and state["n"] < MAX_SHOTS:
-            sub = [s for s in clickable(y) if not (s["b"] and s["b"][1] > 0.70 * 720)]
-            for j, s in enumerate(sub[:4]):
-                if state["n"] >= MAX_SHOTS:
+        if nested and t["b"] and t["b"][1] > 0.70 * 720:
+            subs = [s for s in clickable(y) if not (s["b"] and s["b"][1] > 0.70 * 720)]
+            for j, s in enumerate(subs[:3]):
+                if time.time() > DEADLINE or state["n"] >= MAX_SHOTS:
                     break
                 tap(s["p"], 3.0)
-                z = dump("sub-%d-%d" % (i, j))
-                shot("%s > %s > %s" % (label_prefix, (t["text"] or t["cls"]), (s["text"] or s["cls"])))
+                shot("%s > %s" % (label, (s["text"] or s["cls"]).split(".")[-1]))
                 back(2.0)
-        # return home
-        y = dump("after-%d" % i)
+        y = dump("a%d" % i)
         tries = 0
-        while sig(y) != home_sig and tries < 3:
+        while sig(y) != home_sig and tries < 3 and time.time() < DEADLINE:
             back(2.0)
-            y = dump("back-%d-%d" % (i, tries))
+            y = dump("b%d_%d" % (i, tries))
             tries += 1
         if sig(y) != home_sig:
-            print("relaunch after", t["text"], flush=True)
+            print("relaunch", flush=True)
             y = launch()
             home_sig = sig(y)
-    return x
+    return home_sig
 
 def main():
     os.makedirs(SHOTS, exist_ok=True)
-    print(subprocess.run(["python3", "-V"], capture_output=True, text=True).stdout, flush=True)
-    print(shell("getprop ro.build.version.sdk").stdout, flush=True)
-
-    # landscape car-screen pass
-    shell("settings put system accelerometer_rotation 0")
-    shell("settings put system user_rotation 1")
-    shell("wm size 1280x720")
-    shell("wm density 160")
+    print("sdk:", (shell("getprop", "ro.build.version.sdk").stdout or "").strip(), flush=True)
+    shell("settings", "put", "system", "accelerometer_rotation", "0")
+    shell("settings", "put", "system", "user_rotation", "1")
+    shell("wm", "size", "1280x720")
+    shell("wm", "density", "160")
     time.sleep(3)
-
     x = launch()
     home_sig = sig(x)
-    print("HOME TEXTS:", " ; ".join(texts(x))[:600], flush=True)
-    shot("home (landscape 1280x720)")
-    bad = crash_check("landscape")
-    if bad and not texts(x):
-        print("empty screen + crash", flush=True)
-        save_labels()
+    print("HOME:", " ; ".join(texts(x))[:700], flush=True)
+    shot("home landscape 1280x720")
+    bad = logcat("landscape-start")
+    if not texts(x) and bad:
+        print("empty + crash, stopping", flush=True)
         return
-    x = sweep(x, home_sig, "home", 12)
-    save_labels()
-    crash_check("landscape-end")
+    home_sig = sweep(x, home_sig, "home", 12, nested=True)
+    logcat("landscape-end")
 
-    # portrait reference pass
-    shell("settings put system user_rotation 0")
-    shell("wm size reset")
-    shell("wm density reset")
+    shell("settings", "put", "system", "user_rotation", "0")
+    shell("wm", "size", "reset")
+    shell("wm", "density", "reset")
     time.sleep(3)
     x = launch()
-    shot("portrait reference: home")
+    shot("portrait home")
     for i, t in enumerate(clickable(x)[:4]):
-        if state["n"] >= MAX_SHOTS:
+        if time.time() > DEADLINE or state["n"] >= MAX_SHOTS:
             break
         tap(t["p"], 3.0)
-        shot("portrait reference: %s" % (t["text"] or t["cls"]))
+        shot("portrait > %s" % (t["text"] or t["cls"]).split(".")[-1])
         back(2.0)
-    save_labels()
-    crash_check("portrait")
-    print("TOTAL SHOTS:", state["n"], flush=True)
+    logcat("portrait")
+    print("TOTAL", state["n"], flush=True)
 
 try:
     main()
-except Exception as e:
+except Exception:
     import traceback
     traceback.print_exc()
-    try:
-        save_labels()
-    except Exception:
-        pass
+save_labels()
 print("DONE", flush=True)
