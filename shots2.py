@@ -112,7 +112,31 @@ def launch():
         out = (r.stdout or "") if r else ""
     print("START:", " ".join(out.split())[:300], flush=True)
     time.sleep(12)
-    return dump("launch")
+    diag("after-launch")
+    x = dump("launch")
+    if not texts(x):
+        print("empty screen, retry launch", flush=True)
+        shell("monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", timeout=40)
+        time.sleep(10)
+        diag("after-retry")
+        x = dump("launch2")
+    return x
+
+
+def diag(tag):
+    pid = shell("pidof", PKG, timeout=20)
+    print("PID(%s):" % tag, (pid.stdout or "").strip() or "NOT RUNNING", flush=True)
+    foc = shell("dumpsys", "window", "windows", timeout=40)
+    f = (foc.stdout or "") if foc else ""
+    for line in f.splitlines():
+        if "mCurrentFocus" in line or "mFocusedApp" in line:
+            print("FOCUS:", line.strip()[:200], flush=True)
+    r = shell("logcat", "-d", "-t", "600", timeout=40)
+    out = (r.stdout or "") if r else ""
+    keep = [l for l in out.splitlines() if PKG in l or "FATAL" in l or "ANR" in l or "AndroidRuntime" in l]
+    print("LOGCAT(%s) %d lines:" % (tag, len(keep)), flush=True)
+    for l in keep[-25:]:
+        print("  LC", l[:220], flush=True)
 
 def logcat(tag):
     r = shell("logcat", "-d", "-t", "400", timeout=40)
