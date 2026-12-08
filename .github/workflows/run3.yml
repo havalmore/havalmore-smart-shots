@@ -24,6 +24,7 @@ jobs:
           curl -fsSL -o ss.part00 https://hms-tmp.pages.dev/ss.part00
           curl -fsSL -o ss.part01 https://hms-tmp.pages.dev/ss.part01
           curl -fsSL -o ss.part02 https://hms-tmp.pages.dev/ss.part02
+          curl -fsSL -o shots2.py https://hms-tmp.pages.dev/shots2.py
           cat ss.part00 ss.part01 ss.part02 > SmartSplit-GWM.apk
           rm -f ss.part00 ss.part01 ss.part02
           SIZE=$(stat -c%s SmartSplit-GWM.apk)
