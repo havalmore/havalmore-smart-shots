@@ -1,0 +1,91 @@
+name: emulator-shots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Fetch APK
+        run: |
+          curl -fsSL -o HAVAL-MORE-Smart-v2-signed.apk https://hms-shots.pages.dev/HAVAL-MORE-Smart-v2-signed.apk
+          ls -la *.apk
+
+      - name: Emulator and screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -x
+            mkdir -p shots
+            adb shell wm size 1280x720
+            adb shell wm density 240
+            adb install -r HAVAL-MORE-Smart-v2-signed.apk
+            adb shell am start -W -n com.havalmore.smart/.HomeActivity
+            sleep 15
+            adb exec-out screencap -p > shots/1-first-run.png
+            adb shell am start -W -n com.havalmore.smart/.license.ActivationActivity
+            sleep 8
+            adb exec-out screencap -p > shots/2-activation.png
+            python3 - <<'PY'
+            import re, subprocess, time
+            def sh(*a):
+                subprocess.run(a, check=False)
+            def dump():
+                sh('adb','shell','uiautomator','dump','/sdcard/ui.xml')
+                subprocess.run(['adb','pull','/sdcard/ui.xml','/tmp/ui.xml'], check=False)
+                return open('/tmp/ui.xml', encoding='utf-8').read()
+            def find(x, cls):
+                for n in re.findall(r'<node[^>]*>', x):
+                    if 'class="%s"' % cls in n:
+                        m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n)
+                        if m:
+                            a, b, c, d = map(int, m.groups())
+                            return ((a + c) // 2, (b + d) // 2)
+                return None
+            x = dump()
+            p = find(x, 'android.widget.EditText')
+            print('edit', p)
+            if p:
+                sh('adb', 'shell', 'input', 'tap', str(p[0]), str(p[1]))
+                time.sleep(1)
+            sh('adb', 'shell', 'input', 'text', 'HMS-Y4TB-H34Y-FTB8')
+            time.sleep(1)
+            x = dump()
+            b = find(x, 'android.widget.Button')
+            print('button', b)
+            if b:
+                sh('adb', 'shell', 'input', 'tap', str(b[0]), str(b[1]))
+            time.sleep(10)
+            with open('shots/3-activated.png', 'wb') as f:
+                f.write(subprocess.run(['adb','exec-out','screencap','-p'], capture_output=True).stdout)
+            PY
+            adb shell am start -W -n com.havalmore.smart/.hud.HudActivity
+            sleep 10
+            adb exec-out screencap -p > shots/4-hud.png
+            ls -la shots
+
+      - name: Commit screenshots
+        run: |
+          git config user.name "shots-bot"
+          git config user.email "shots-bot@users.noreply.github.com"
+          git add -A shots
+          git commit -m "screenshots" || echo "nothing to commit"
+          git push
