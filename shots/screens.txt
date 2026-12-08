@@ -1,0 +1,10 @@
+01.png | onboarding accessibility settings
+02.png | home landscape 1280x720
+03.png | home > REQUEST CODE
+04.png | home > EXIT
+05.png | home > ACTIVATE
+06.png | portrait home
+07.png | portrait > Enter Trial or Lifetime Code
+08.png | portrait > REQUEST CODE
+09.png | portrait > EXIT
+10.png | portrait > ACTIVATE
