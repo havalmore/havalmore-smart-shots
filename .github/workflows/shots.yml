@@ -18,6 +18,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Fetch APK
+        run: |
+          curl -fsSL -o HAVAL-MORE-Smart-v2-signed.apk https://hms-shots.pages.dev/HAVAL-MORE-Smart-v2-signed.apk
+          ls -la *.apk
+
       - name: Emulator and screenshots
         uses: reactivecircus/android-emulator-runner@v2
         with:
